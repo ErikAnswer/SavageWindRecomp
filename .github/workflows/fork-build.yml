@@ -1,0 +1,57 @@
+# The fork's Windows release: the same `make dist` zip as upstream (docs/BUILD-windows.md, "Package"), built on a
+# hosted runner and attached to a prerelease of this fork. No game code and no game files, as upstream.
+name: Fork build
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [feat/remote-control]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            make zip unzip python diffutils
+            mingw-w64-ucrt-x86_64-clang mingw-w64-ucrt-x86_64-lld mingw-w64-ucrt-x86_64-sdl3
+            mingw-w64-ucrt-x86_64-ffmpeg mingw-w64-ucrt-x86_64-vulkan-headers mingw-w64-ucrt-x86_64-vulkan-loader
+            mingw-w64-ucrt-x86_64-shaderc mingw-w64-ucrt-x86_64-vulkan-memory-allocator
+            mingw-w64-ucrt-x86_64-spirv-tools mingw-w64-ucrt-x86_64-pkgconf mingw-w64-ucrt-x86_64-nasm
+      - name: Tests
+        run: make test-control test-control-socket
+      - name: LGPL FFmpeg
+        run: make deps-windows
+      - name: Game code generator
+        run: |
+          python=$(ls -d /c/hostedtoolcache/windows/Python/3.12.*/x64/python.exe | sort -V | tail -1)
+          make gen-helper GEN_PY="$python"
+      - name: Compiler for the game code
+        run: tools/fetch_zig.sh
+      - name: Package
+        run: make -j$(nproc) dist
+      - name: Publish
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          zip=$(ls build/dist/SavageWind-*-windows.zip)
+          version=$(basename "$zip" -windows.zip)
+          tag="fork-${version#SavageWind-}-${{ github.run_number }}"
+          gh release create "$tag" "$zip" --repo "${{ github.repository }}" --target "${{ github.sha }}" --prerelease \
+            --title "$tag" --notes "Upstream ${version#SavageWind-} plus the remote control socket (docs/CONTROL.md, From another machine) and tools/mcp."

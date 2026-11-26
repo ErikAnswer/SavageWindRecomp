@@ -821,6 +821,17 @@ test-control: $(B)/test_control
 
 .PHONY: test-control
 
+# the control socket itself: the bind address and the token (SAVAGEWIND_CONTROL_BIND, SAVAGEWIND_CONTROL_TOKEN)
+$(B)/test_control_socket: tools/test_control_socket.c runtime/control.c runtime/control.h
+	@mkdir -p $(B)
+	$(CC) -O1 -g -Wall $(OSFLAGS) -Iruntime -o $@ tools/test_control_socket.c runtime/control.c -lpthread -lm
+
+test-control-socket: $(B)/test_control_socket
+	python3 tools/test_control_socket.py $(B)/test_control_socket
+	python3 tools/test_savagewind_mcp.py
+
+.PHONY: test-control-socket
+
 # the named places behind goto (shrine 5, korok H23, stable wetland ...)
 $(B)/test_places: tools/test_places.c runtime/control_places.c runtime/control_places.h runtime/control_places_data.inc
 	@mkdir -p $(B)

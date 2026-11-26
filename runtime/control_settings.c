@@ -263,6 +263,13 @@ static void cmd_set(int argc, char **argv, ControlReply *r) {
     emit(s, r);
     control_field_str(r, "applied", text || voice || is(s, "precompile_shaders") ? "needs_restart" : "live");
 }
+// File I/O on the presenting thread: one short write, only when asked for.
+static void cmd_save(int argc, char **argv, ControlReply *r) {
+    (void)argv;
+    if (argc != 1) { control_fail(r, "Usage: save"); return; }
+    settings_save();
+    control_field_bool(r, "saved", true);
+}
 void control_settings_init(void) {
     static const ControlCmd get[] = {
         {"get", "[key]", "List the settings or show one", cmd_get, CONTROL_PLAYER | CONTROL_READ},
@@ -270,6 +277,9 @@ void control_settings_init(void) {
     static const ControlCmd set[] = {
         {"set", "<key> <value>", "Change a setting", cmd_set, 0},
     };
+    static const ControlCmd save[] = {
+        {"save", "", "Write the current settings to the settings file", cmd_save, 0},
+    };
     control_register(get, 1);
-    if (control_enabled()) control_register(set, 1);
+    if (control_enabled()) { control_register(set, 1); control_register(save, 1); }
 }

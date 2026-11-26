@@ -21,7 +21,7 @@
 #include "rt.h"
 #include "control.h"
 
-enum { MAX_COMMANDS = 128, MAX_CLIENTS = 4, MAX_LINE = 4096, MAX_PENDING = 64, MAX_JSON = 1024 * 1024 };
+enum { MAX_COMMANDS = 128, MAX_CLIENTS = 4, MAX_LINE = 4096, MAX_PENDING = 64, MAX_JSON = 1024 * 1024, MIN_TOKEN = 16 };
 #ifdef _WIN32
 typedef SOCKET ControlSocket;
 #define BAD_SOCKET INVALID_SOCKET
@@ -58,6 +58,7 @@ typedef struct {
     int pending;
     bool dropping, eof;
     bool checked;  // the first line was looked at (not a web page's request: http_request)
+    bool authed;   // sent the token (only asked for when SAVAGEWIND_CONTROL_TOKEN is set)
     Request *head, *tail;
 } Connection;
 
@@ -72,6 +73,8 @@ static bool companion;  // the socket is the companion one (SAVAGEWIND_COMPANION
 static _Atomic bool companion_listening;
 static bool running_for_console;  // (a handler is running for the console: help lists only what it may run)
 static ControlSocket listener = BAD_SOCKET;
+static const char *auth_token;  // NULL: no token asked for (loopback only)
+static char bound_to[INET_ADDRSTRLEN] = "127.0.0.1";
 static Connection clients[MAX_CLIENTS];  // owned by the socket thread
 static int inflight;
 
@@ -220,6 +223,10 @@ static void help(int argc, char **argv, ControlReply *r) {
 static void ping(int argc, char **argv, ControlReply *r) {
     (void)argc; (void)argv;
     control_field_bool(r, "pong", true);
+}
+static void authenticated(int argc, char **argv, ControlReply *r) {
+    (void)argc; (void)argv;
+    control_field_bool(r, "authenticated", true);
 }
 static void quit(int argc, char **argv, ControlReply *r) {
     (void)argc; (void)argv;
@@ -613,6 +620,17 @@ static bool http_request(const char *line, size_t n) {
         if (!memcmp(line + i, "HTTP/", 5)) return true;
     return false;
 }
+// With a token set, a connection's first line must be "auth <token>". The comparison takes the same time for any
+// wrong token of the same length.
+static bool token_line(const char *line, size_t n) {
+    static const char prefix[] = "auth ";
+    size_t p = sizeof prefix - 1, want = strlen(auth_token);
+    while (n && space(line[n - 1])) n--;
+    if (n < p || memcmp(line, prefix, p)) return false;
+    unsigned char diff = n - p != want;
+    for (size_t i = 0; i < want; i++) diff |= (unsigned char)(i < n - p ? line[p + i] ^ auth_token[i] : 1);
+    return !diff;
+}
 static bool buffered(int slot) {
     Connection *c = &clients[slot];
     while (c->pos < c->end && c->pending < MAX_PENDING && inflight < MAX_CLIENTS * MAX_PENDING) {
@@ -623,6 +641,14 @@ static bool buffered(int slot) {
                 LOG("[control] closed a connection that sent an HTTP request (a web page?)\n");
                 return false;
             }
+        }
+        if (auth_token && !c->authed && (ch == '\n' || c->used == MAX_LINE)) {
+            if (ch != '\n' || !token_line(c->line, c->used)) {
+                LOG("[control] closed a connection that did not send the token\n");
+                return false;
+            }
+            c->authed = true;
+            c->used = 4;  // (queue "auth" alone: the token stays out of the queue)
         }
         if (ch == '\n') {
             if (!c->dropping && !enqueue(slot, NULL)) return false;
@@ -725,7 +751,7 @@ static void *serve(void *arg) {
 // Developer mode: the socket (SAVAGEWIND_CONTROL=<port>) or the console's developer commands alone (SAVAGEWIND_DEV=1).
 static bool env_on(const char *name) { const char *v = getenv(name); return v && *v && *v != '0'; }
 
-static bool listen_on(unsigned value) {
+static bool listen_on(unsigned value, const char *host) {
 #ifdef _WIN32
     WSADATA wsa;
     if (WSAStartup(MAKEWORD(2, 2), &wsa)) { LOG("[control] Winsock initialization failed\n"); return false; }
@@ -736,6 +762,16 @@ static bool listen_on(unsigned value) {
     address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
     address.sin_port = htons((uint16_t)value);
     bool ready = listener != BAD_SOCKET && nonblocking(listener);
+    if (ready && host) {
+        // Another machine reaches the socket only with a token: every command, memory writes included, is behind it.
+        if (inet_pton(AF_INET, host, &address.sin_addr) != 1) {
+            LOG("[control] invalid SAVAGEWIND_CONTROL_BIND: %s (an IPv4 address)\n", host);
+            ready = false;
+        } else if ((ntohl(address.sin_addr.s_addr) >> 24) != 127 && !auth_token) {
+            LOG("[control] SAVAGEWIND_CONTROL_BIND=%s needs SAVAGEWIND_CONTROL_TOKEN (%d characters or more)\n", host, MIN_TOKEN);
+            ready = false;
+        } else snprintf(bound_to, sizeof bound_to, "%s", host);
+    }
     int on = 1;
 #ifdef _WIN32
     // (no other program may bind the same port and take the connections meant for the game)
@@ -744,7 +780,7 @@ static bool listen_on(unsigned value) {
     if (ready) ready = setsockopt(listener, SOL_SOCKET, SO_REUSEADDR, &on, sizeof on) == 0;
 #endif
     if (!ready || bind(listener, (struct sockaddr *)&address, sizeof address) || listen(listener, MAX_CLIENTS)) {
-        LOG("[control] cannot listen on 127.0.0.1:%u\n", value);
+        LOG("[control] cannot listen on %s:%u\n", bound_to, value);
         if (listener != BAD_SOCKET) close_socket(listener);
         listener = BAD_SOCKET;
 #ifdef _WIN32
@@ -779,7 +815,18 @@ static unsigned port_from_env(const char *name) {
 
 void control_init(void) {
     unsigned value = port_from_env("SAVAGEWIND_CONTROL");
-    if (value && listen_on(value)) enabled = true;
+    const char *host = getenv("SAVAGEWIND_CONTROL_BIND"), *token = getenv("SAVAGEWIND_CONTROL_TOKEN");
+    if (host && !*host) host = NULL;
+    bool serve_socket = value != 0;
+    // (the token and the bind address belong to the developer socket only: the companion socket stays on loopback)
+    if (serve_socket && token && *token) {
+        if (strlen(token) >= MIN_TOKEN && strlen(token) < MAX_LINE - 8 && !strpbrk(token, " \t\r\n\"\\")) auth_token = token;
+        else {
+            LOG("[control] invalid SAVAGEWIND_CONTROL_TOKEN: %d characters or more, no spaces, quotes or backslashes\n", MIN_TOKEN);
+            serve_socket = false;
+        }
+    }
+    if (serve_socket && listen_on(value, host)) enabled = true;
     // The companion socket: the same loopback server for map and tracker apps, but only the commands that read state.
     // SAVAGEWIND_CONTROL wins when both are set; the companion socket never turns developer mode on.
     unsigned companion_port = value ? 0 : port_from_env("SAVAGEWIND_COMPANION");
@@ -791,9 +838,13 @@ void control_init(void) {
         {"exit", "", "Close the game", quit, CONTROL_PLAYER},
     };
     control_register(builtins, sizeof builtins / sizeof *builtins);
+    static const ControlCmd auth[] = {
+        {"auth", "<token>", "First line of a connection when the socket asks for a token", authenticated, 0},
+    };
+    if (enabled && auth_token) control_register(auth, 1);
     control_game_init();  // (the player safe commands always; the developer ones only in developer mode)
     initialized = true;
-    if (enabled) LOG("[control] listening on 127.0.0.1:%u\n", value);
+    if (enabled) LOG("[control] listening on %s:%u%s\n", bound_to, value, auth_token ? " (token required)" : "");
     else if (dev_mode) LOG("[control] developer commands on in the console (SAVAGEWIND_DEV)\n");
 }
 
@@ -803,7 +854,7 @@ void control_init(void) {
 bool control_companion_start(unsigned port) {
     if (enabled || companion || !port || port > 65535) return false;  // (one try per run: a taken port isn't retried)
     companion = true;  // (set before listening, so the first request is already limited; stays set if the port is taken)
-    if (!listen_on(port)) return false;
+    if (!listen_on(port, NULL)) return false;
     companion_listening = true;
     LOG("[control] companion socket (read only) on 127.0.0.1:%u\n", port);
     return true;
