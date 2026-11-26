@@ -34,7 +34,7 @@ jobs:
             mingw-w64-ucrt-x86_64-shaderc mingw-w64-ucrt-x86_64-vulkan-memory-allocator
             mingw-w64-ucrt-x86_64-spirv-tools mingw-w64-ucrt-x86_64-pkgconf mingw-w64-ucrt-x86_64-nasm
       - name: Tests
-        run: make test-control test-control-socket
+        run: make test-control build/test_control_socket  # (the socket test itself runs on Linux: make test-control-socket)
       - name: LGPL FFmpeg
         run: make deps-windows
       - name: Game code generator
