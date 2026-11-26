@@ -19,6 +19,19 @@ commands in the in-game console.
 The socket listens on `127.0.0.1` only (not reachable from the network). A connection whose first line is an HTTP
 request (a web page in a browser on the same machine can send one to `127.0.0.1`) is closed before anything runs.
 
+### From another machine
+
+`SAVAGEWIND_CONTROL_BIND=<IPv4 address>` makes the socket listen on that address instead (`0.0.0.0` for every
+network card). It needs `SAVAGEWIND_CONTROL_TOKEN=<secret>`, 16 characters or more without spaces, quotes or
+backslashes: without a token the socket does not open at all. With a token set (on `127.0.0.1` too), the first line
+of every connection must be `auth <token>`; it answers `{"ok":true,"data":{"authenticated":true}}`, and any other
+first line closes the connection before anything runs. The token is sent in clear text: use it on a network you
+trust, and remember that the socket runs the developer commands, memory writes included.
+
+```
+SAVAGEWIND_CONTROL=7777 SAVAGEWIND_CONTROL_BIND=0.0.0.0 SAVAGEWIND_CONTROL_TOKEN=<secret> ./savagewind
+```
+
 ```
 SAVAGEWIND_CONTROL=7777 ./savagewind        (Windows: set the variable, then start savagewind.exe)
 python tools/swctl.py state
@@ -26,6 +39,14 @@ python tools/swctl.py state
 
 A command is player safe when its entry in the table has the `CONTROL_PLAYER` flag (`runtime/control.h`). Leave the flag
 off for anything that writes memory or files, moves things or ends the game.
+
+### MCP server
+
+`tools/mcp/savagewind_mcp.py` is an MCP server (stdio, Python 3.8 or later, no extra packages) over this socket, for AI
+agents: `status`, `get_settings`, `set_settings`, `apply_preset`, `frames`, `report`, `position` and `command` (any
+command of this page). It reads `SAVAGEWIND_HOST` (default `127.0.0.1`), `SAVAGEWIND_CONTROL` (the port, default
+7777) and `SAVAGEWIND_CONTROL_TOKEN`. The game has to be running: the server changes settings with `set` and writes
+them to the settings file with `save`. `make test-control-socket` tests the socket and the server.
 
 ## The in-game console
 
@@ -72,6 +93,7 @@ Most of them rely on addresses found in game version 1.9.0 and are untested on o
 | `cell [<name> [<value>...]]` | List, read or write a named game state cell. A cell is a recipe: a root object, pointer chains found once with `mem path` and a check that tells a right chain from a stale one. Cells: `player.pos`, `player.fall_top`, `player.fall_top2`, `camera.eye`, `camera.target`, `camera.pitch`. A new cell is one entry in `runtime/control_cells.c` |
 | `sites` | The known root addresses (`runtime/game_sites.h`) and the value stored at each, as the start for `mem path` |
 | `set <key> <value>` | Change a setting in memory. Answers with the new value and `applied: live` or `needs_restart`. Examples: `set upscaler fsr3`, `set antialias taa`, `set vsync off`, `set fps 120`. Enums accept names or indices, booleans on/off, true/false or 1/0. Unavailable backend options are rejected. No settings file is written, but a later menu save may keep the change |
+| `save` | Write the current settings, `set` changes included, to the settings file, like leaving the menu does. One short file write on the presenting thread |
 | `frames [seconds]` | Frame intervals of the last seconds (default 5, max 60): count, fps average, frame time average, p50, p95, p99 and max, and the number of frames over 33 and 50 ms. Includes pacing and hitches, not GPU time alone |
 | `prof [start \| stop \| toggle \| status \| report]` | The on-demand profiler: records zones, counters, GPU time and stack samples into a capture file, reported with `tools/swprof.py` (see `docs/profiling.md`). `status` shows the state and the last file |
 | `sample start <seconds> [interval_us]` \| `sample status` | Windows only: background stack capture, written to `build/samples.txt` (analyse with `tools/profile_samples.py`). Refuses overlapping captures |
