@@ -824,7 +824,8 @@ test-control: $(B)/test_control
 # the control socket itself: the bind address and the token (SAVAGEWIND_CONTROL_BIND, SAVAGEWIND_CONTROL_TOKEN)
 $(B)/test_control_socket: tools/test_control_socket.c runtime/control.c runtime/control.h
 	@mkdir -p $(B)
-	$(CC) -O1 -g -Wall $(OSFLAGS) -Iruntime -o $@ tools/test_control_socket.c runtime/control.c -lpthread -lm
+	$(CC) -O1 -g -Wall $(OSFLAGS) -Iruntime -o $@ tools/test_control_socket.c runtime/control.c -lpthread -lm \
+	    $(if $(filter windows,$(PLATFORM)),-lws2_32)
 
 test-control-socket: $(B)/test_control_socket
 	python3 tools/test_control_socket.py $(B)/test_control_socket
